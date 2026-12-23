@@ -62,7 +62,8 @@ changing source schemas, market-session handling, or aggregation.
 
 - Fetch option quotes and SPX OHLC from Cboe. For the MTD report only, if Cboe
   denies daily history with HTTP 403, use Yahoo Finance daily OHLC for the
-  S&P 500 index (`^GSPC`). Identify the price source on the chart and in JSON.
+  S&P 500 index (`^GSPC`). Fill a null daily close only from the matching date
+  in Cboe's SPX closing history. Identify all price sources on the chart and in JSON.
   When the historical daily series has not published the selected 0DTE day,
   use Cboe's same-day SPX index closing quote `close`, validating its symbol,
   security type, OHLC, and last-trade date/time at or after cash close. Report

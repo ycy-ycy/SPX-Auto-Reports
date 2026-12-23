@@ -56,8 +56,11 @@ prices return HTTP 403, the MTD price panel uses the Yahoo Finance daily chart
 for `^GSPC` at `https://query1.finance.yahoo.com/v8/finance/chart/%5EGSPC`.
 Request daily bars for the session range using an exclusive end date. Validate
 the symbol, index type, daily interval and OHLC for every expected session.
-Map timestamps to New York dates. The JSON `price_source` and the price panel
-identify the provider. Option volume always comes from Cboe.
+Map timestamps to New York dates. If a Yahoo close is null, match that date
+exactly against the `DATE,SPX` columns in [Cboe SPX closing history](https://cdn-api.cboe.com/api/global/us_indices/daily_prices/SPX_History.csv).
+Require a unique close within the same day's range at two-decimal precision.
+The JSON `price_source` and the price panel identify the providers.
+Option volume always comes from Cboe.
 
 The volume download URL is:
 

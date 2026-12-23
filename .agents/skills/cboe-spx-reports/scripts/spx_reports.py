@@ -27,6 +27,7 @@ CDN = "https://cdn.cboe.com/api/global/delayed_quotes"
 OPTIONS_URL = f"{CDN}/options/_SPX.json"
 INTRADAY_URL = f"{CDN}/charts/intraday/_SPX.json"
 HISTORY_URL = f"{CDN}/charts/historical/_SPX.json"
+SPX_CLOSE_URL = "https://cdn-api.cboe.com/api/global/us_indices/daily_prices/SPX_History.csv"
 VOLUME_URL = (
     "https://www.cboe.com/us/options/market_statistics/"
     "historical_data/download/all_symbols/"
@@ -151,7 +152,27 @@ def daily_candles(payload: dict, sessions: list[date]) -> list[Candle]:
     return [found[day] for day in sessions]
 
 
-def yahoo_spx_candles(client, sessions: list[date]) -> list[Candle]:
+def cboe_spx_closes(client, days: set[date]) -> dict[date, float]:
+    raw = client.read(SPX_CLOSE_URL).decode("utf-8-sig")
+    reader = csv.DictReader(io.StringIO(raw))
+    if reader.fieldnames != ["DATE", "SPX"]:
+        raise DataError("Unexpected Cboe SPX closing price CSV columns")
+    wanted = {day.strftime("%m/%d/%Y"): day for day in days}
+    closes = {}
+    for row in reader:
+        day = wanted.get(row["DATE"])
+        if day is None:
+            continue
+        if day in closes:
+            raise DataError(f"Duplicate Cboe SPX close for {day}")
+        closes[day] = number(row["SPX"], f"Cboe SPX close for {day}")
+    missing = days - closes.keys()
+    if missing:
+        raise DataError(f"Missing Yahoo and Cboe SPX close for {min(missing)}")
+    return closes
+
+
+def yahoo_spx_candles(client, sessions: list[date]) -> tuple[list[Candle], str]:
     eastern = ZoneInfo("America/New_York")
     start = datetime.combine(sessions[0], datetime.min.time(), eastern)
     end = datetime.combine(sessions[-1] + timedelta(days=1), datetime.min.time(), eastern)
@@ -169,12 +190,30 @@ def yahoo_spx_candles(client, sessions: list[date]) -> list[Candle]:
         quote, = result["indicators"]["quote"]
         fields = ("open", "high", "low", "close")
         rows = []
+        missing_closes = set()
         for stamp, *values in zip(result["timestamp"], *(quote[k] for k in fields), strict=True):
             day = datetime.fromtimestamp(stamp, eastern).date()
-            rows.append({"date": day.isoformat(), **dict(zip(fields, values))})
-        return daily_candles({"data": rows}, sessions)
+            if day not in sessions:
+                continue
+            row = dict(zip(fields, values))
+            if row["close"] is None:
+                # Match Yahoo's float prices to the index's two-decimal precision
+                # before comparing a Cboe close with the daily high and low.
+                for key in ("open", "high", "low"):
+                    row[key] = round(number(row[key], f"{key} for {day}"), 2)
+                missing_closes.add(day)
+            rows.append({"date": day.isoformat(), **row})
     except (KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
         raise DataError(f"Invalid Yahoo Finance SPX daily history: {exc}") from exc
+
+    source = "Yahoo Finance (^GSPC)"
+    if missing_closes:
+        closes = cboe_spx_closes(client, missing_closes)
+        for row in rows:
+            if row["close"] is None:
+                row["close"] = closes[date.fromisoformat(row["date"])]
+        source += " + Cboe SPX closes"
+    return daily_candles({"data": rows}, sessions), source
 
 
 def five_minute_candles(payload: dict, day: date, market_open: datetime,
@@ -554,8 +593,7 @@ def index_mtd_report(client, today, output_dir):
         bars = daily_candles(client.json(HISTORY_URL), sessions)
         price_source = "Cboe"
     except Forbidden:
-        bars = yahoo_spx_candles(client, sessions)
-        price_source = "Yahoo Finance (^GSPC)"
+        bars, price_source = yahoo_spx_candles(client, sessions)
     volumes = monthly_volumes(client.month_csv(cutoff), sessions)
     adv = tuple(sum(v[i] for v in volumes) / len(sessions) for i in range(3))
     destination = output_dir / OUTPUTS["index-mtd"]

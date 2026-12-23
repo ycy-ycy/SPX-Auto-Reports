@@ -199,6 +199,30 @@ class ReportTests(unittest.TestCase):
                     with self.assertRaises(reports.DataError):
                         reports.yahoo_spx_candles(client, [day])
 
+    def test_null_yahoo_close_requires_exact_cboe_session_and_valid_range(self):
+        days = [date(2026, 12, 21), date(2026, 12, 22)]
+        quote = {"open": [100, 105], "high": [110, 109.99999],
+                 "low": [98, 103], "close": [104, None]}
+        result = {
+            "meta": {"symbol": "^GSPC", "instrumentType": "INDEX", "dataGranularity": "1d"},
+            "timestamp": [int(reports.eastern_time(f"{day}T09:30").timestamp()) for day in days],
+            "indicators": {"quote": [quote]},
+        }
+        yahoo = json.dumps({"chart": {"error": None, "result": [result]}}).encode()
+        client = Mock()
+        csv_header = b"DATE,SPX\n12/21/2026,101\n"
+        client.read.side_effect = [yahoo, csv_header + b"12/22/2026,110.000000\n"]
+        bars, source = reports.yahoo_spx_candles(client, days)
+        self.assertEqual([bar.close for bar in bars], [104, 110])
+        self.assertIn("Cboe", source)
+        client.read.assert_called_with(reports.SPX_CLOSE_URL)
+
+        for bad in (b"", b"12/22/2026,111\n", b"12/22/2026,105\n12/22/2026,106\n",
+                    b"12/22/2026,NaN\n"):
+            with self.subTest(bad=bad), self.assertRaises(reports.DataError):
+                client.read.side_effect = [yahoo, csv_header + bad]
+                reports.yahoo_spx_candles(client, days)
+
     def test_default_date_uses_ct_at_utc_month_boundary(self):
         with patch.object(reports, "datetime") as clock:
             clock.now.return_value = datetime(2026, 2, 1, 2, tzinfo=timezone.utc)
